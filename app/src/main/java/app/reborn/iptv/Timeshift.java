@@ -64,7 +64,7 @@ public final class Timeshift {
                 String u = url;
                 for (int hop = 0; ; hop++) {
                     c = (HttpURLConnection) new URL(u).openConnection();
-                    c.setRequestProperty("User-Agent", UA);
+                    c.setRequestProperty("User-Agent", ProviderProxy.UA);
                     c.setConnectTimeout(15000);
                     c.setReadTimeout(20000);
                     c.setInstanceFollowRedirects(false);
