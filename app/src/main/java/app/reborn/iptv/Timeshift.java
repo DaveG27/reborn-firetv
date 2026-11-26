@@ -2,7 +2,6 @@ package app.reborn.iptv;
 
 import android.net.Uri;
 
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.datasource.BaseDataSource;
 import androidx.media3.datasource.DataSource;
@@ -65,7 +64,7 @@ public final class Timeshift {
                 String u = url;
                 for (int hop = 0; ; hop++) {
                     c = (HttpURLConnection) new URL(u).openConnection();
-                    c.setRequestProperty("User-Agent", ProviderProxy.UA);
+                    c.setRequestProperty("User-Agent", UA);
                     c.setConnectTimeout(15000);
                     c.setReadTimeout(20000);
                     c.setInstanceFollowRedirects(false);
@@ -194,7 +193,7 @@ public final class Timeshift {
             return r;
         }
 
-        @Nullable
+        
         @Override
         public Uri getUri() { return uri; }
 
