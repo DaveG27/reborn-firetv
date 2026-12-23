@@ -21,6 +21,11 @@ import java.net.URL;
  * plays from that file. Pausing just stops the player reading - the download carries on - so
  * pressing Play continues exactly where you stopped instead of jumping to "now".
  * One connection to the provider, same as before. "Back to live" starts a fresh recording.
+ *
+ * The recording is a rolling one: it keeps the last [maxBytes] and never stops, so live TV
+ * carries on however long you watch, even on boxes with little free space.
+ * When the connection drops and comes back, the provider usually resends its last few seconds;
+ * those packets are recognised by their stream clock (PCR) and skipped, so nothing repeats.
  */
 public final class Timeshift {
     private final String url;
@@ -80,22 +85,15 @@ public final class Timeshift {
                 }
                 if (httpCode >= 400) throw new IOException("HTTP " + httpCode);
                 try (InputStream in = c.getInputStream()) {
+                    // a new connection: find packet boundaries again, and after a drop skip what we already have
+                    pendLen = 0; synced = false; connBytes = 0;
+                    skipping = written > 0 && lastPcr >= 0 && !rawMode;
+                    skipped = 0;
                     int n;
                     while (!stop && (n = in.read(buf)) > 0) {
-                        if (written == before) attempts = 0; // it's flowing
-                        synchronized (lock) {
-                            out.seek(written);
-                            out.write(buf, 0, n);
-                            written += n;
-                            lock.notifyAll();
-                        }
                         if (counter != null) counter.addAndGet(n);
-                        {
-                        }
-                        if (written >= maxBytes) { // storage limit reached: stop recording
-                            stop = true;
-                            break;
-                        }
+                        feed(buf, n);
+                        if (written > before) attempts = 0; // it's flowing
                     }
                 }
                 if (written == before && !stop) throw new IOException("No data"); // connected but nothing came
@@ -116,6 +114,106 @@ public final class Timeshift {
             lock.notifyAll();
         }
     }
+
+    // ---------- writing: packet alignment, skipping resent packets, rolling file ----------
+
+    private static final int PKT = 188;
+    private static final long MASK33 = (1L << 33) - 1;
+    private static final long PCR_60S = 60L * 90000;
+    private static final long MAX_SKIP = 24L * 1024 * 1024;   // never skip more than this after a reconnect
+
+    private long lastPcr = -1;          // last stream clock written (90 kHz), -1 = none seen yet
+    private boolean rawMode = false;    // not MPEG-TS: just write bytes as they come
+    private boolean synced = false;     // packet boundaries found on this connection
+    private boolean skipping = false;   // dropping packets the provider resent after a reconnect
+    private long skipped = 0;
+    private long connBytes = 0;
+    private byte[] work = new byte[0];
+    private final byte[] pend = new byte[PKT * 3];
+    private int pendLen = 0;
+
+    private void feed(byte[] b, int n) throws IOException {
+        connBytes += n;
+        if (rawMode) { writeOut(b, 0, n); return; }
+        int len = pendLen + n;
+        if (work.length < len) work = new byte[len + PKT * 4];
+        System.arraycopy(pend, 0, work, 0, pendLen);
+        System.arraycopy(b, 0, work, pendLen, n);
+        pendLen = 0;
+        int i = 0;
+        int runStart = -1;  // start of a run of packets to write
+        while (i + PKT <= len) {
+            if (!synced || work[i] != 0x47) {
+                if (runStart >= 0) { writeOut(work, runStart, i - runStart); runStart = -1; }
+                int f = findSync(work, i, len);
+                if (f < 0) {
+                    if (connBytes > 2L * 1024 * 1024 && written == 0) { rawMode = true; writeOut(work, i, len - i); return; }
+                    i = Math.max(i, len - PKT * 3); // keep the tail; a packet start may be in it
+                    break;
+                }
+                i = f; synced = true;
+                continue;
+            }
+            long pcr = readPcr(work, i);
+            if (skipping) {
+                boolean resume = false;
+                if (pcr >= 0) {
+                    long ahead = (pcr - lastPcr) & MASK33;
+                    long behind = (lastPcr - pcr) & MASK33;
+                    if (ahead > 0 && ahead < (1L << 32)) resume = true;        // past what we have: carry on
+                    else if (behind > PCR_60S) resume = true;                  // clock jumped (new stream): carry on
+                }
+                if (skipped > MAX_SKIP) resume = true;
+                if (!resume) { skipped += PKT; i += PKT; continue; }
+                skipping = false;
+            }
+            if (pcr >= 0) lastPcr = pcr;
+            if (runStart < 0) runStart = i;
+            i += PKT;
+        }
+        if (runStart >= 0) writeOut(work, runStart, i - runStart);
+        pendLen = Math.min(len - i, pend.length);
+        if (pendLen > 0) System.arraycopy(work, len - pendLen, pend, 0, pendLen);
+    }
+
+    /** First offset from [from] where three packet starts line up, or -1. */
+    private static int findSync(byte[] d, int from, int len) {
+        for (int k = from; k + PKT * 2 < len; k++) {
+            if (d[k] == 0x47 && d[k + PKT] == 0x47 && d[k + PKT * 2] == 0x47) return k;
+        }
+        return -1;
+    }
+
+    /** The packet's PCR (33-bit, 90 kHz) if it carries one, else -1. */
+    private static long readPcr(byte[] d, int i) {
+        int afc = (d[i + 3] >> 4) & 0x3;
+        if (afc != 2 && afc != 3) return -1;
+        int afLen = d[i + 4] & 0xFF;
+        if (afLen < 7) return -1;
+        if ((d[i + 5] & 0x10) == 0) return -1;
+        return ((d[i + 6] & 0xFFL) << 25) | ((d[i + 7] & 0xFFL) << 17) | ((d[i + 8] & 0xFFL) << 9)
+                | ((d[i + 9] & 0xFFL) << 1) | ((d[i + 10] & 0xFFL) >> 7);
+    }
+
+    /** Appends to the rolling file: position p lives at p % maxBytes. */
+    private void writeOut(byte[] b, int off, int n) throws IOException {
+        if (n <= 0) return;
+        synchronized (lock) {
+            int done = 0;
+            while (done < n) {
+                long at = (written + done) % maxBytes;
+                int chunk = (int) Math.min(n - done, maxBytes - at);
+                out.seek(at);
+                out.write(b, off + done, chunk);
+                done += chunk;
+            }
+            written += n;
+            lock.notifyAll();
+        }
+    }
+
+    /** Bytes kept back from the writer so it never overwrites what the player is about to read. */
+    private long safety() { return Math.min(16L * 1024 * 1024, maxBytes / 8); }
 
     public void release() {
         stop = true;
@@ -182,8 +280,12 @@ public final class Timeshift {
                     try { lock.wait(Math.min(wait, 500)); } catch (InterruptedException e) { throw new IOException(e); }
                 }
             }
-            int n = (int) Math.min(length, written - pos);
-            in.seek(pos);
+            // paused longer than the rolling recording holds: jump forward to the oldest part still kept
+            long oldest = written - (maxBytes - safety());
+            if (pos < oldest) pos = Math.max(oldest, written - maxBytes / 2);
+            long at = pos % maxBytes;
+            int n = (int) Math.min(Math.min(length, written - pos), maxBytes - at);
+            in.seek(at);
             int r = in.read(buffer, offset, n);
             if (r > 0) {
                 pos += r;

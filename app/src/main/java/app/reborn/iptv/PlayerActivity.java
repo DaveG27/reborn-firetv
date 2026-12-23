@@ -115,14 +115,47 @@ public class PlayerActivity extends Activity {
                 .setConnectTimeoutMs(15000)
                 .setReadTimeoutMs(20000);
 
-        DefaultRenderersFactory renderers = new DefaultRenderersFactory(this)
+        // Bigger audio buffer: Bluetooth headphones crackle or drop out when the default short
+        // buffer runs dry for a moment while the box is busy recording live TV.
+        DefaultRenderersFactory renderers = new DefaultRenderersFactory(this) {
+            @Override
+            protected androidx.media3.exoplayer.audio.AudioSink buildAudioSink(android.content.Context ctx, boolean enableFloatOutput, boolean enableAudioTrackPlaybackParams) {
+                androidx.media3.exoplayer.audio.AudioSink sink = new androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(ctx)
+                        .setEnableFloatOutput(enableFloatOutput)
+                        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                        .setAudioTrackBufferSizeProvider(new androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider.Builder()
+                                .setMinPcmBufferDurationUs(500_000)
+                                .setMaxPcmBufferDurationUs(1_500_000)
+                                .setPcmBufferMultiplicationFactor(8)
+                                .build())
+                        .build();
+                // Audio sync: report the audio clock a little behind (or ahead) so the picture lines up
+                // with what you hear — Bluetooth headphones play sound a fraction of a second late.
+                return new androidx.media3.exoplayer.audio.ForwardingAudioSink(sink) {
+                    @Override
+                    public long getCurrentPositionUs(boolean sourceEnded) {
+                        long pos = super.getCurrentPositionUs(sourceEnded);
+                        if (pos == androidx.media3.exoplayer.audio.AudioSink.CURRENT_POSITION_NOT_SET) return pos;
+                        return Math.max(0, pos - syncOffsetUs);
+                    }
+                };
+            }
+        }
                 .setEnableDecoderFallback(true)
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER);
 
         player = new ExoPlayer.Builder(this, renderers)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(this).setDataSourceFactory(http))
+                // Tell Android this is film/TV audio (steady Bluetooth handling, pauses for calls)
+                .setAudioAttributes(new androidx.media3.common.AudioAttributes.Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                        .build(), true)
+                // Keep Wi-Fi at full power while streaming (power-saving Wi-Fi fights Bluetooth on many boxes)
+                .setWakeMode(C.WAKE_MODE_NETWORK)
                 .build();
         player.setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT);
+        loadSync();
         applySubtitles(subsOn());
         view.setPlayer(player);
 
@@ -228,6 +261,55 @@ public class PlayerActivity extends Activity {
     private void scheduleHide() {
         hideHandler.removeCallbacks(hideRunnable);
         hideHandler.postDelayed(hideRunnable, 3500);
+    }
+
+    // ---------- Audio sync (lip sync) ----------
+    /** Positive = sound arrives late (Bluetooth), so the picture is held back by this much. */
+    private static volatile long syncOffsetUs = 0;
+
+    /** Separate settings for Bluetooth headphones and the TV speakers, so each only needs setting once. */
+    private boolean bluetoothOut() {
+        if (android.os.Build.VERSION.SDK_INT < 23) return false;
+        try {
+            android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+            for (android.media.AudioDeviceInfo d : am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)) {
+                int t = d.getType();
+                if (t == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || t == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET
+                        || t == android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER) return true;
+            }
+        } catch (Throwable ignored) { }
+        return false;
+    }
+
+    private String syncKey() { return bluetoothOut() ? "sync_bt_ms" : "sync_tv_ms"; }
+
+    private void loadSync() { syncOffsetUs = prefs().getInt(syncKey(), 0) * 1000L; }
+
+    private void showAudioSync() {
+        final int[] steps = {-300, -200, -150, -100, -50, 0, 50, 100, 150, 200, 250, 300, 350, 400, 500, 600, 800};
+        final String[] labels = new String[steps.length];
+        int cur = prefs().getInt(syncKey(), 0), sel = 5;
+        for (int i = 0; i < steps.length; i++) {
+            int v = steps[i];
+            labels[i] = v == 0 ? "In sync (no change)" : v > 0 ? "Sound is late: hold picture back " + v + " ms" : "Sound is early: move picture on " + (-v) + " ms";
+            if (v == cur) sel = i;
+        }
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Audio sync" + (bluetoothOut() ? " — Bluetooth" : " — TV speakers"))
+                .setSingleChoiceItems(labels, sel, (d, i) -> {
+                    prefs().edit().putInt(syncKey(), steps[i]).apply();
+                    syncOffsetUs = steps[i] * 1000L;
+                    Toast.makeText(this, steps[i] == 0 ? "Audio sync reset" : "Audio sync " + (steps[i] > 0 ? "+" : "") + steps[i] + " ms — saved", Toast.LENGTH_SHORT).show();
+                })
+                .setPositiveButton("Done", null)
+                .show();
+    }
+
+    private void showPlayerMenu() {
+        String[] items = {"Subtitles", "Audio sync (" + prefs().getInt(syncKey(), 0) + " ms)"};
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setItems(items, (d, i) -> { if (i == 0) toggleSubtitles(); else showAudioSync(); })
+                .show();
     }
 
     // ---------- Subtitles ----------
@@ -397,6 +479,8 @@ public class PlayerActivity extends Activity {
                     if ((errorView != null || !view.isControllerFullyVisible()) && zap(+1)) return true;
                     break;
                 case KeyEvent.KEYCODE_MENU:
+                    showPlayerMenu();
+                    return true;
                 case KeyEvent.KEYCODE_CAPTIONS:
                     toggleSubtitles();
                     return true;
