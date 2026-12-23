@@ -494,6 +494,12 @@ public class PlayerActivity extends Activity {
                 okHeld = false; okLong = false;
                 if (!wasShort) return true;
                 if (shortOk()) return true;
+                // OK on the gear: our menu (Audio sync, Subtitles), not the player's own speed menu
+                View f = view.findFocus();
+                if (f != null && f.getId() == androidx.media3.ui.R.id.exo_settings) {
+                    showPlayerMenu();
+                    return true;
+                }
                 // Not handled here: let the focused on-screen button get a normal press
                 view.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, event.getKeyCode()));
                 return view.dispatchKeyEvent(event) || super.dispatchKeyEvent(event);
