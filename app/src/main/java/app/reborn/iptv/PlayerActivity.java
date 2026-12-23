@@ -458,8 +458,37 @@ public class PlayerActivity extends Activity {
         return null;
     }
 
+    // Long press of OK opens the player menu (for remotes with no Menu button, like Homatics)
+    private boolean okHeld = false, okLong = false;
+
+    private boolean isOk(int code) {
+        return code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER;
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (player != null && isOk(event.getKeyCode())) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                okHeld = true; okLong = false;
+                return true;                        // wait: short press or long press?
+            }
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (okHeld && !okLong && event.getRepeatCount() >= 8) {
+                    okLong = true;
+                    showPlayerMenu();
+                }
+                return true;
+            }
+            if (event.getAction() == KeyEvent.ACTION_UP) {
+                boolean wasShort = okHeld && !okLong;
+                okHeld = false; okLong = false;
+                if (!wasShort) return true;
+                if (shortOk()) return true;
+                // Not handled here: let the focused on-screen button get a normal press
+                view.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, event.getKeyCode()));
+                return view.dispatchKeyEvent(event) || super.dispatchKeyEvent(event);
+            }
+        }
         if (event.getAction() == KeyEvent.ACTION_DOWN && player != null) {
             scheduleHide();
             switch (event.getKeyCode()) {
@@ -484,19 +513,6 @@ public class PlayerActivity extends Activity {
                 case KeyEvent.KEYCODE_CAPTIONS:
                     toggleSubtitles();
                     return true;
-                case KeyEvent.KEYCODE_DPAD_CENTER:
-                case KeyEvent.KEYCODE_ENTER:
-                    // Paused live TV: OK carries on from where you paused
-                    if (timeshift != null && !player.getPlayWhenReady()) {
-                        player.play();
-                        return true;
-                    }
-                    if (!view.isControllerFullyVisible()) {
-                        player.setPlayWhenReady(!player.getPlayWhenReady());
-                        view.showController();
-                        return true;
-                    }
-                    break;
                 case KeyEvent.KEYCODE_DPAD_LEFT:
                     if (!view.isControllerFullyVisible() && player.isCurrentMediaItemSeekable()) {
                         player.seekTo(Math.max(0, player.getCurrentPosition() - 10000));
@@ -521,6 +537,22 @@ public class PlayerActivity extends Activity {
             }
         }
         return view.dispatchKeyEvent(event) || super.dispatchKeyEvent(event);
+    }
+
+    // A quick press of OK
+    private boolean shortOk() {
+        scheduleHide();
+        // Paused live TV: OK carries on from where you paused
+        if (timeshift != null && !player.getPlayWhenReady()) {
+            player.play();
+            return true;
+        }
+        if (!view.isControllerFullyVisible()) {
+            player.setPlayWhenReady(!player.getPlayWhenReady());
+            view.showController();
+            return true;
+        }
+        return false;
     }
 
     @Override
