@@ -29,7 +29,21 @@ jobs:
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk RebornIPTV.apk
 
-      # Publishes the APK as a GitHub Release so it has a fixed download link.
+      - name: Build number
+        id: b
+        run: echo "build=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+
+      # The newest numbered release is what the app's update check looks for
+      - name: Publish numbered release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ steps.b.outputs.build }}
+          name: Reborn IPTV for Fire TV (build ${{ steps.b.outputs.build }})
+          body: Install on Fire TV with the Downloader app.
+          files: RebornIPTV.apk
+          make_latest: true
+
+      # Keeps the fixed download link (releases/download/latest/RebornIPTV.apk) working for Downloader
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
@@ -37,4 +51,4 @@ jobs:
           name: Reborn IPTV for Fire TV
           body: Install on Fire TV with the Downloader app.
           files: RebornIPTV.apk
-          make_latest: true
+          make_latest: false

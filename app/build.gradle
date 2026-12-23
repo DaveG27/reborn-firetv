@@ -10,7 +10,8 @@ android {
         applicationId 'app.reborn.iptv'
         minSdk 22          // Fire OS 5+ (all Fire TV sticks still in use)
         targetSdk 34
-        versionCode 16
+        // 100 + GitHub build number, so it is always above the old fixed 16 and rises with every build
+        versionCode 100 + ((System.getenv('GITHUB_RUN_NUMBER') ?: '0') as int)
         versionName '2.5'
 
         // Change this if the web app ever moves.

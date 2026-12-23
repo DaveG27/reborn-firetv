@@ -212,6 +212,8 @@ public class MainActivity extends Activity {
             // so a new Reborn version still loads straight away, while unchanged files
             // are reused (saves data on Vercel's allowance).
             loadHome();
+            // Look for a newer version once the app is up; only speaks if there is one.
+            web.postDelayed(() -> Updater.check(this, false), 8000);
         }
         handleOrbitIntent(getIntent());
     }
