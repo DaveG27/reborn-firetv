@@ -24,7 +24,11 @@ jobs:
           gradle-version: '8.7'
 
       - name: Build APK
-        run: gradle assembleRelease --no-daemon
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          if [ -z "$SIGNING_PASSWORD" ]; then echo "Missing SIGNING_PASSWORD secret (Settings > Secrets and variables > Actions)"; exit 1; fi
+          gradle assembleRelease --no-daemon
 
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk RebornIPTV.apk
