@@ -75,6 +75,12 @@ public class PlayerActivity extends Activity {
         view.setControllerAutoShow(false);
         view.setShowSubtitleButton(true);
         setContentView(view);
+        // The gear on the on-screen controls opens our menu (Audio sync, Subtitles) - works on any remote
+        View gear = view.findViewById(androidx.media3.ui.R.id.exo_settings);
+        if (gear != null) {
+            gear.setVisibility(View.VISIBLE);
+            gear.setOnClickListener(v -> showPlayerMenu());
+        }
 
         // Channel number + name banner (top-left), shown briefly after switching
         banner = new TextView(this);
@@ -461,6 +467,10 @@ public class PlayerActivity extends Activity {
     // Long press of OK opens the player menu (for remotes with no Menu button, like Homatics)
     private boolean okHeld = false, okLong = false;
 
+    private final Runnable okLongPress = () -> {
+        if (okHeld && !okLong) { okLong = true; showPlayerMenu(); }
+    };
+
     private boolean isOk(int code) {
         return code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER;
     }
@@ -470,16 +480,16 @@ public class PlayerActivity extends Activity {
         if (player != null && isOk(event.getKeyCode())) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                 okHeld = true; okLong = false;
+                hideHandler.removeCallbacks(okLongPress);
+                hideHandler.postDelayed(okLongPress, 700);   // held 0.7 s = long press
                 return true;                        // wait: short press or long press?
             }
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                if (okHeld && !okLong && event.getRepeatCount() >= 8) {
-                    okLong = true;
-                    showPlayerMenu();
-                }
+                if (okHeld && !okLong && event.getRepeatCount() >= 8) okLongPress.run();
                 return true;
             }
             if (event.getAction() == KeyEvent.ACTION_UP) {
+                hideHandler.removeCallbacks(okLongPress);
                 boolean wasShort = okHeld && !okLong;
                 okHeld = false; okLong = false;
                 if (!wasShort) return true;
