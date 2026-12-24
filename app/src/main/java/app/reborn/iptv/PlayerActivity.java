@@ -248,15 +248,72 @@ public class PlayerActivity extends Activity {
             public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_READY) retries = 0;
                 if (state == Player.STATE_ENDED) {
+                    if (isVod()) playerPrefs().edit().remove(posKey()).apply();
                     if (timeshift != null) { backToLive(); return; } // recording limit reached: carry on live
                     finish();
                 }
             }
         });
 
-        player.setPlayWhenReady(true);
-        player.prepare();
+        // Films and episodes: carry on from where you stopped
+        long saved = isVod() ? playerPrefs().getLong(posKey(), 0) : 0;
+        if (saved > 60000) {
+            player.seekTo(saved);
+            player.setPlayWhenReady(false);
+            player.prepare();
+            final String at = clock(saved);
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("Carry on watching?")
+                    .setPositiveButton("Resume from " + at, (d, w) -> { if (player != null) player.play(); })
+                    .setNegativeButton("Start from the beginning", (d, w) -> {
+                        if (player != null) { player.seekTo(0); player.play(); }
+                    })
+                    .setOnCancelListener(d -> { if (player != null) player.play(); })
+                    .show();
+        } else {
+            player.setPlayWhenReady(true);
+            player.prepare();
+        }
+        if (isVod()) hideHandler.postDelayed(savePos, 10000);
     }
+
+    // ---------- resume for films and episodes ----------
+
+    private boolean isVod() {
+        return url != null && !url.contains("/live/") && channels == null;
+    }
+
+    /** The same film keeps the same key, whatever the login in its link. */
+    private String posKey() {
+        String id = url.replaceAll("^.*/(movie|series)/[^/]+/[^/]+/", "$1/");
+        return "pos:" + id;
+    }
+
+    private android.content.SharedPreferences playerPrefs() {
+        return getSharedPreferences("resume", MODE_PRIVATE);
+    }
+
+    private static String clock(long ms) {
+        long s = ms / 1000;
+        return s >= 3600 ? String.format(java.util.Locale.UK, "%d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
+                : String.format(java.util.Locale.UK, "%d:%02d", s / 60, s % 60);
+    }
+
+    private void savePosition() {
+        if (player == null || !isVod()) return;
+        long pos = player.getCurrentPosition(), dur = player.getDuration();
+        android.content.SharedPreferences.Editor e = playerPrefs().edit();
+        if (dur > 0 && pos > dur * 0.95) e.remove(posKey());       // finished: next time starts at the beginning
+        else if (pos > 60000) e.putLong(posKey(), pos);
+        e.apply();
+    }
+
+    private final Runnable savePos = new Runnable() {
+        @Override public void run() {
+            savePosition();
+            hideHandler.postDelayed(this, 10000);
+        }
+    };
 
     private final android.os.Handler hideHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable hideRunnable = () -> {
@@ -579,6 +636,7 @@ public class PlayerActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        savePosition();
         if (player != null) player.pause();
     }
 
@@ -594,8 +652,10 @@ public class PlayerActivity extends Activity {
         hideHandler.removeCallbacks(hideRunnable);
         hideHandler.removeCallbacks(hideBanner);
         hideHandler.removeCallbacks(liveTick);
+        hideHandler.removeCallbacks(savePos);
         stopTimeshift();
         if (player != null) {
+            if (player.getPlaybackState() != Player.STATE_ENDED) savePosition();
             player.release();
             player = null;
         }
