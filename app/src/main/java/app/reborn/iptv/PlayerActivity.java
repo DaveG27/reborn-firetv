@@ -214,7 +214,8 @@ public class PlayerActivity extends Activity {
                         start();
                         return;
                     }
-                    player.seekToDefaultPosition();
+                    // Live jumps to now; films and episodes reconnect at the same spot
+                    if (!isVod() || player.isCurrentMediaItemLive()) player.seekToDefaultPosition();
                     player.prepare();
                     return;
                 }
